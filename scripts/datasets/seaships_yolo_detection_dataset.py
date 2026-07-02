@@ -76,11 +76,14 @@ def yolo_to_xyxy(values: list[float], width: int, height: int) -> list[float]:
 class SeaShipsYoloDetectionDataset(Dataset):
     """Read SeaShips24790 images and YOLO txt labels as torchvision detection targets."""
 
-    def __init__(self, data: str | Path = "configs/seaships24790.local.yaml", split: str = "train", imgsz: int = 640) -> None:
+    def __init__(self, data: str | Path = "configs/seaships24790.local.yaml", split: str = "train", imgsz: int = 640, label_offset: int = 1) -> None:
         self.data_path = Path(data).expanduser()
         self.data = load_data_yaml(self.data_path)
         self.split = split
         self.imgsz = int(imgsz)
+        if label_offset not in (0, 1):
+            raise ValueError("label_offset must be 0 for YOLO-style heads or 1 for Faster R-CNN")
+        self.label_offset = label_offset
         self.image_dir = resolve_split_dir(self.data, split)
         self.label_dir = label_dir_from_image_dir(self.image_dir)
         if not self.image_dir.exists():
@@ -114,7 +117,7 @@ class SeaShipsYoloDetectionDataset(Dataset):
                 xyxy = [xyxy[0] * scale_x, xyxy[1] * scale_y, xyxy[2] * scale_x, xyxy[3] * scale_y]
                 if xyxy[2] > xyxy[0] and xyxy[3] > xyxy[1]:
                     boxes.append(xyxy)
-                    labels.append(class_id + 1)  # torchvision reserves 0 for background.
+                    labels.append(class_id + self.label_offset)
         boxes_t = torch.as_tensor(boxes, dtype=torch.float32).reshape(-1, 4)
         labels_t = torch.as_tensor(labels, dtype=torch.int64)
         area = (boxes_t[:, 2] - boxes_t[:, 0]) * (boxes_t[:, 3] - boxes_t[:, 1]) if boxes_t.numel() else torch.zeros((0,), dtype=torch.float32)
