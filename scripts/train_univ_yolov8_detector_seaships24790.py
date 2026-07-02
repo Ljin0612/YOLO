@@ -119,7 +119,7 @@ class EvalWrapper(torch.nn.Module):
         return outs
 
 
-def append_csv(path: Path, row: dict[str, float]) -> None:
+def append_csv(path: Path, row: dict[str, object]) -> None:
     old_rows: list[dict[str, str]] = []
     fields: list[str] = []
     if path.exists():
@@ -188,20 +188,53 @@ def main() -> int:
                 print(f"epoch {epoch + 1}/{args.epochs} batch {batch_index}/{len(train_loader)} loss_total={totals['loss_total'] / steps:.4f}", flush=True)
 
         averages = {key: value / max(steps, 1) for key, value in totals.items()}
-        metrics = evaluate_torchvision(EvalWrapper(model, args.imgsz), val_loader, device, 6) if (args.eval_every > 0 and (epoch + 1) % args.eval_every == 0) else {"Precision": 0.0, "Recall": 0.0, "mAP50": 0.0, "mAP50:95": 0.0}
-        row = {"epoch": epoch + 1, **averages, **{key: metrics.get(key, 0.0) for key in ["Precision", "Recall", "mAP50", "mAP50:95"]}}
-        print(
-            f"Epoch {epoch + 1}: loss_total={row['loss_total']:.4f} loss_box={row['loss_box']:.4f} "
-            f"loss_obj={row.get('loss_obj', 0.0):.4f} loss_cls={row['loss_cls']:.4f} mAP50={row['mAP50']:.4f} mAP50:95={row['mAP50:95']:.4f}",
-            flush=True,
-        )
+        should_eval = args.eval_every > 0 and (epoch + 1) % args.eval_every == 0
+        metrics = None
+        if should_eval:
+            metrics = evaluate_torchvision(EvalWrapper(model, args.imgsz), val_loader, device, 6)
+
+        row = {
+            "epoch": epoch + 1,
+            **averages,
+            "evaluated": should_eval,
+            "Precision": "",
+            "Recall": "",
+            "mAP50": "",
+            "mAP50:95": "",
+        }
+        if metrics is not None:
+            row.update(
+                {
+                    "Precision": metrics.get("Precision", ""),
+                    "Recall": metrics.get("Recall", ""),
+                    "mAP50": metrics.get("mAP50", ""),
+                    "mAP50:95": metrics.get("mAP50:95", ""),
+                }
+            )
+
+        if should_eval and metrics is not None:
+            print(
+                f"Epoch {epoch + 1}: loss_total={row['loss_total']:.4f} loss_box={row['loss_box']:.4f} "
+                f"loss_obj={row.get('loss_obj', 0.0):.4f} loss_cls={row['loss_cls']:.4f} mAP50={row['mAP50']:.4f} mAP50:95={row['mAP50:95']:.4f}",
+                flush=True,
+            )
+        else:
+            print(
+                f"Epoch {epoch + 1}: loss_total={row['loss_total']:.4f} loss_box={row['loss_box']:.4f} "
+                f"loss_obj={row.get('loss_obj', 0.0):.4f} loss_cls={row['loss_cls']:.4f} validation skipped",
+                flush=True,
+            )
         append_csv(log_path, row)
         checkpoint = {"model": model.state_dict(), "optimizer": optimizer.state_dict(), "epoch": epoch + 1, "best_map50": best_map50, "args": vars(args)}
         torch.save(checkpoint, save_dir / "last.pth")
-        if row["mAP50"] > best_map50:
-            best_map50 = row["mAP50"]
-            checkpoint["best_map50"] = best_map50
-            torch.save(checkpoint, save_dir / "best.pth")
+        if should_eval and metrics is not None:
+            current_map50 = metrics.get("mAP50")
+            if current_map50 is not None and current_map50 > best_map50:
+                best_map50 = current_map50
+                checkpoint["best_map50"] = best_map50
+                torch.save(checkpoint, save_dir / "best.pth")
+    if args.eval_every == 0:
+        print("Validation was skipped because --eval-every=0. best.pth was not updated; use last.pth or run eval script manually.")
     print(f"save_dir: {save_dir}")
     print(f"best.pth: {save_dir / 'best.pth'}")
     print(f"last.pth: {save_dir / 'last.pth'}")
