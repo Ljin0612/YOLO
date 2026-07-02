@@ -42,11 +42,16 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--freeze-backbone", type=str2bool, default=True)
     parser.add_argument("--unfreeze-last-blocks", type=int, default=0)
     parser.add_argument("--resume", default=None)
+    parser.add_argument("--smoke-batches", type=int, default=0)
+    parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--eval-every", type=int, default=1)
     return parser.parse_args()
 
 
 def select_device(device: str) -> torch.device:
-    return torch.device("cpu" if device == "cpu" or not torch.cuda.is_available() else f"cuda:{device}")
+    if device == "cpu" or not torch.cuda.is_available():
+        return torch.device("cpu")
+    return torch.device(device if device.startswith("cuda") else f"cuda:{device}")
 
 
 def set_seed(seed: int = 42) -> None:
@@ -69,11 +74,12 @@ def yolov8_loss(preds: list[torch.Tensor], targets, nc: int = 6) -> dict[str, to
     for pred, stride in zip(preds, UNIVYOLOv8Detector.strides):
         batch, _, height, width = pred.shape
         cls_target = torch.zeros((batch, nc, height, width), device=device)
+        obj_target = torch.zeros((batch, 1, height, width), device=device)
         box_target = torch.zeros((batch, 4, height, width), device=device)
         pos = torch.zeros((batch, 1, height, width), dtype=torch.bool, device=device)
         for batch_index, target in enumerate(targets):
             boxes = target["boxes"].to(device)
-            labels = (target["labels"].to(device) - 1).clamp(0, nc - 1)
+            labels = target["labels"].to(device).clamp(0, nc - 1)
             for box, label in zip(boxes, labels):
                 cx = (box[0] + box[2]) / 2
                 cy = (box[1] + box[3]) / 2
@@ -81,16 +87,18 @@ def yolov8_loss(preds: list[torch.Tensor], targets, nc: int = 6) -> dict[str, to
                 gy = torch.clamp((cy / stride).long(), 0, height - 1)
                 cls_target[batch_index, label, gy, gx] = 1.0
                 pos[batch_index, 0, gy, gx] = True
+                obj_target[batch_index, 0, gy, gx] = 1.0
                 anchor_x = (gx.float() + 0.5) * stride
                 anchor_y = (gy.float() + 0.5) * stride
                 box_target[batch_index, :, gy, gx] = torch.stack(
                     ((anchor_x - box[0]) / stride, (anchor_y - box[1]) / stride, (box[2] - anchor_x) / stride, (box[3] - anchor_y) / stride)
                 ).clamp(min=0)
-        loss_cls = loss_cls + F.binary_cross_entropy_with_logits(pred[:, 4 : 4 + nc], cls_target)
+        loss_obj = locals().get("loss_obj", torch.tensor(0.0, device=device)) + F.binary_cross_entropy_with_logits(pred[:, 4:5], obj_target)
+        loss_cls = loss_cls + F.binary_cross_entropy_with_logits(pred[:, 5 : 5 + nc], cls_target)
         if pos.any():
             box_mask = pos.expand_as(pred[:, :4])
             loss_box = loss_box + F.smooth_l1_loss(F.softplus(pred[:, :4])[box_mask], box_target[box_mask])
-    return {"loss_box": loss_box, "loss_cls": loss_cls, "loss_total": loss_box * 5.0 + loss_cls}
+    return {"loss_box": loss_box, "loss_obj": loss_obj, "loss_cls": loss_cls, "loss_total": loss_box * 5.0 + loss_obj + loss_cls}
 
 
 class EvalWrapper(torch.nn.Module):
@@ -105,7 +113,10 @@ class EvalWrapper(torch.nn.Module):
 
     def forward(self, images):
         x = torch.stack(images) if isinstance(images, (list, tuple)) else images
-        return decode_predictions(self.model(x), self.imgsz, nc=self.model.nc, conf_thres=0.001, iou_thres=0.6)
+        outs = decode_predictions(self.model(x), self.imgsz, nc=self.model.nc, conf_thres=0.001, iou_thres=0.6)
+        for out in outs:
+            out["labels"] = out["labels"] + 1
+        return outs
 
 
 def append_csv(path: Path, row: dict[str, float]) -> None:
@@ -126,14 +137,14 @@ def append_csv(path: Path, row: dict[str, float]) -> None:
 
 def main() -> int:
     args = parse_args()
-    set_seed()
+    set_seed(args.seed)
     device = select_device(args.device)
     save_dir = Path(args.project) / args.name
     save_dir.mkdir(parents=True, exist_ok=True)
     log_path = save_dir / "train_log.csv"
 
-    train_ds = SeaShipsYoloDetectionDataset(args.data, "train", args.imgsz)
-    val_ds = SeaShipsYoloDetectionDataset(args.data, "val", args.imgsz)
+    train_ds = SeaShipsYoloDetectionDataset(args.data, "train", args.imgsz, label_offset=0)
+    val_ds = SeaShipsYoloDetectionDataset(args.data, "val", args.imgsz, label_offset=1)
     train_loader = DataLoader(train_ds, batch_size=args.batch, shuffle=True, num_workers=args.num_workers, collate_fn=collate_fn, pin_memory=device.type == "cuda")
     val_loader = DataLoader(val_ds, batch_size=args.batch, shuffle=False, num_workers=args.num_workers, collate_fn=collate_fn)
 
@@ -171,15 +182,17 @@ def main() -> int:
             steps += 1
             for key, value in losses.items():
                 totals[key] += float(value.detach().cpu())
+            if args.smoke_batches and batch_index >= args.smoke_batches:
+                break
             if batch_index % 10 == 0:
                 print(f"epoch {epoch + 1}/{args.epochs} batch {batch_index}/{len(train_loader)} loss_total={totals['loss_total'] / steps:.4f}", flush=True)
 
         averages = {key: value / max(steps, 1) for key, value in totals.items()}
-        metrics = evaluate_torchvision(EvalWrapper(model, args.imgsz), val_loader, device, 6)
+        metrics = evaluate_torchvision(EvalWrapper(model, args.imgsz), val_loader, device, 6) if (args.eval_every > 0 and (epoch + 1) % args.eval_every == 0) else {"Precision": 0.0, "Recall": 0.0, "mAP50": 0.0, "mAP50:95": 0.0}
         row = {"epoch": epoch + 1, **averages, **{key: metrics.get(key, 0.0) for key in ["Precision", "Recall", "mAP50", "mAP50:95"]}}
         print(
             f"Epoch {epoch + 1}: loss_total={row['loss_total']:.4f} loss_box={row['loss_box']:.4f} "
-            f"loss_cls={row['loss_cls']:.4f} mAP50={row['mAP50']:.4f} mAP50:95={row['mAP50:95']:.4f}",
+            f"loss_obj={row.get('loss_obj', 0.0):.4f} loss_cls={row['loss_cls']:.4f} mAP50={row['mAP50']:.4f} mAP50:95={row['mAP50:95']:.4f}",
             flush=True,
         )
         append_csv(log_path, row)
@@ -190,6 +203,9 @@ def main() -> int:
             checkpoint["best_map50"] = best_map50
             torch.save(checkpoint, save_dir / "best.pth")
     print(f"save_dir: {save_dir}")
+    print(f"best.pth: {save_dir / 'best.pth'}")
+    print(f"last.pth: {save_dir / 'last.pth'}")
+    print(f"train log path: {log_path}")
     return 0
 
 

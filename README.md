@@ -19,3 +19,11 @@ Classes:
 4. island
 5. floatage# YOLO
 Experiments for maritime object detection on SeaShips24790, including YOLOv8-s baseline and future UNIV-based downstream evaluations.
+
+## Installation
+
+For the UNIV-YOLOv8-style detection head adaptation experiment, see:
+
+- `docs/INSTALL_UNIV_YOLO.md`
+
+PyTorch should be installed separately according to the target server CUDA version.

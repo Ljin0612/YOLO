@@ -1,0 +1,17 @@
+numpy>=1.23,<2.0
+pandas
+tqdm
+PyYAML
+Pillow
+opencv-python-headless
+
+matplotlib
+scipy
+scikit-learn
+
+einops
+timm
+pycocotools
+torchmetrics
+
+pytest

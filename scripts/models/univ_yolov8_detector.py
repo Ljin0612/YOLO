@@ -14,8 +14,6 @@ from typing import Any
 
 import numpy as np
 
-if not hasattr(np, "float"):
-    np.float = float  # type: ignore[attr-defined]
 
 import torch
 from torch import nn
@@ -39,7 +37,7 @@ def build_univ_encoder() -> nn.Module:
 def load_univ_weights(encoder: nn.Module, weights: str | None) -> None:
     """Load a UNIV pretraining checkpoint such as pretrained/checkpoint0400.pth."""
     if not weights:
-        LOGGER.warning("No --univ-weights provided; the UNIV encoder is randomly initialized.")
+        LOGGER.warning("WARNING: UNIV weights are not provided. This is only valid for smoke tests and must not be reported as a formal result.")
         return
     checkpoint = torch.load(weights, map_location="cpu", weights_only=False)
     if not isinstance(checkpoint, dict):
@@ -92,11 +90,12 @@ class YOLOv8StyleHead(nn.Module):
     def __init__(self, channels: int, nc: int) -> None:
         super().__init__()
         self.box = nn.Sequential(ConvBnSilu(channels, channels), ConvBnSilu(channels, channels), nn.Conv2d(channels, 4, 1))
+        self.obj = nn.Sequential(ConvBnSilu(channels, channels), ConvBnSilu(channels, channels), nn.Conv2d(channels, 1, 1))
         self.cls = nn.Sequential(ConvBnSilu(channels, channels), ConvBnSilu(channels, channels), nn.Conv2d(channels, nc, 1))
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        # Output layout is [ltrb box distances, class logits], with no anchor/objectness channel.
-        return torch.cat((self.box(x), self.cls(x)), dim=1)
+        # Output layout is [ltrb box distances, objectness logit, class logits].
+        return torch.cat((self.box(x), self.obj(x), self.cls(x)), dim=1)
 
 
 class UNIVYOLOv8Detector(nn.Module):
@@ -166,7 +165,8 @@ def decode_predictions(
             p = pred[batch_index]
             height, width = p.shape[-2:]
             distances = F.softplus(p[:4])
-            cls_logits = p[4 : 4 + nc]
+            obj_logits = p[4:5]
+            cls_logits = p[5 : 5 + nc]
             yy, xx = torch.meshgrid(torch.arange(height, device=p.device), torch.arange(width, device=p.device), indexing="ij")
             cx = (xx.float() + 0.5) * stride
             cy = (yy.float() + 0.5) * stride
@@ -179,12 +179,13 @@ def decode_predictions(
                 ),
                 dim=1,
             )
-            scores, labels = cls_logits.sigmoid().reshape(nc, -1).max(dim=0)
+            cls_scores, labels = cls_logits.sigmoid().reshape(nc, -1).max(dim=0)
+            scores = cls_scores * obj_logits.sigmoid().reshape(-1)
             keep = scores > conf_thres
             if keep.any():
                 boxes_all.append(boxes[keep])
                 scores_all.append(scores[keep])
-                labels_all.append(labels[keep] + 1)
+                labels_all.append(labels[keep])
         if boxes_all:
             boxes = torch.cat(boxes_all)
             scores = torch.cat(scores_all)

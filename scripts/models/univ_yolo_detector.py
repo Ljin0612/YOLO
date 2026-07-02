@@ -8,8 +8,6 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
-if not hasattr(np, "float"):
-    np.float = float  # type: ignore[attr-defined]
 
 import torch
 from torch import nn
