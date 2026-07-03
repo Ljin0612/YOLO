@@ -45,7 +45,15 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--smoke-batches", type=int, default=0)
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--eval-every", type=int, default=1)
-    parser.add_argument("--label-offset", type=int, default=0, choices=[0, 1], help="Label offset for YOLO txt class ids. Use 0 for YOLO-style heads (classes 0-5), 1 only for Faster R-CNN (classes 1-6).")
+    parser.add_argument(
+        "--label-offset",
+        type=int,
+        default=0,
+        help=(
+            "Must be 0 for this UNIV-YOLOv8-style detector because its decoder/evaluator use class ids 0-5. "
+            "label_offset=1 is only for Faster R-CNN / torchvision-style detectors."
+        ),
+    )
     return parser.parse_args()
 
 
@@ -121,15 +129,20 @@ def append_csv(path: Path, row: dict[str, object]) -> None:
 
 def main() -> int:
     args = parse_args()
+    if args.label_offset != 0:
+        raise SystemExit(
+            "--label-offset must be 0 for the UNIV-YOLOv8-style detector; "
+            "label_offset=1 is only for Faster R-CNN / torchvision-style detectors."
+        )
     set_seed(args.seed)
     device = select_device(args.device)
     save_dir = Path(args.project) / args.name
     save_dir.mkdir(parents=True, exist_ok=True)
     log_path = save_dir / "train_log.csv"
 
-    train_ds = SeaShipsYoloDetectionDataset(args.data, "train", args.imgsz, label_offset=args.label_offset)
-    val_ds = SeaShipsYoloDetectionDataset(args.data, "val", args.imgsz, label_offset=args.label_offset)
-    print(f"YOLOv8-style detector label_offset={args.label_offset}; expected labels are {args.label_offset}-{args.label_offset + 5}.", flush=True)
+    train_ds = SeaShipsYoloDetectionDataset(args.data, "train", args.imgsz, label_offset=0)
+    val_ds = SeaShipsYoloDetectionDataset(args.data, "val", args.imgsz, label_offset=0)
+    print("YOLOv8-style detector uses fixed label_offset=0; decoder/evaluator expect class ids 0-5.", flush=True)
     train_loader = DataLoader(train_ds, batch_size=args.batch, shuffle=True, num_workers=args.num_workers, collate_fn=collate_fn, pin_memory=device.type == "cuda")
     val_loader = DataLoader(val_ds, batch_size=args.batch, shuffle=False, num_workers=args.num_workers, collate_fn=collate_fn)
 

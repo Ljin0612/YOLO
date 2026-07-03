@@ -22,7 +22,7 @@ def parse_args():
     p.add_argument('--project', default='runs/eval/univ_yolov8_seaships24790'); p.add_argument('--name', default='eval')
     p.add_argument('--num-workers', type=int, default=0); p.add_argument('--conf-thres', type=float, default=0.001); p.add_argument('--iou-thres', type=float, default=0.5)
     p.add_argument('--univ-weights', default=None)
-    p.add_argument('--label-offset', type=int, default=0, choices=[0, 1], help='Label offset for YOLO txt class ids. Keep 0 for YOLOv8-style eval so predictions and GT both use classes 0-5.')
+    p.add_argument('--label-offset', type=int, default=0, help='Must be 0 for this UNIV-YOLOv8-style detector because decoder/evaluator use class ids 0-5; label_offset=1 is only for Faster R-CNN / torchvision-style detectors.')
     return p.parse_args()
 
 def select_device(d):
@@ -69,8 +69,11 @@ def evaluate(model, loader, device, imgsz, conf, iou, nc=6):
     return {'Precision':tp50/max(tp50+fp50,1),'Recall':tp50/max(gt_total,1),'mAP50':sum(ap50.values())/nc,'mAP50:95':sum(aps)/len(aps), **{f'AP50/{k}':v for k,v in ap50.items()}}, predictions
 
 def main():
-    a=parse_args(); device=select_device(a.device); save_dir=Path(a.project)/a.name; save_dir.mkdir(parents=True, exist_ok=True)
-    ds=SeaShipsYoloDetectionDataset(a.data,a.split,a.imgsz,label_offset=a.label_offset); print(f'YOLOv8-style eval label_offset={a.label_offset}; predictions and GT are matched on class ids {a.label_offset}-{a.label_offset + 5}.', flush=True); loader=DataLoader(ds,batch_size=a.batch,shuffle=False,num_workers=a.num_workers,collate_fn=collate_fn)
+    a=parse_args()
+    if a.label_offset != 0:
+        raise SystemExit('--label-offset must be 0 for the UNIV-YOLOv8-style detector; label_offset=1 is only for Faster R-CNN / torchvision-style detectors.')
+    device=select_device(a.device); save_dir=Path(a.project)/a.name; save_dir.mkdir(parents=True, exist_ok=True)
+    ds=SeaShipsYoloDetectionDataset(a.data,a.split,a.imgsz,label_offset=0); print('YOLOv8-style eval uses fixed label_offset=0; predictions and GT are matched on class ids 0-5.', flush=True); loader=DataLoader(ds,batch_size=a.batch,shuffle=False,num_workers=a.num_workers,collate_fn=collate_fn)
     ckpt=torch.load(a.weights,map_location='cpu',weights_only=False); model=build_univ_yolov8_detector(nc=6,univ_weights=a.univ_weights).to(device); model.load_state_dict(ckpt.get('model',ckpt),strict=False)
     metrics,preds=evaluate(model,loader,device,a.imgsz,a.conf_thres,a.iou_thres)
     (save_dir/'predictions.json').write_text(json.dumps(preds,indent=2),encoding='utf-8')
