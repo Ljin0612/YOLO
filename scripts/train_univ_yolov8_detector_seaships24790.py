@@ -17,8 +17,8 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from scripts.datasets.seaships_yolo_detection_dataset import SeaShipsYoloDetectionDataset, collate_fn
-from scripts.eval_univ_detector_seaships24790 import evaluate_model as evaluate_torchvision
-from scripts.models.univ_yolov8_detector import UNIVYOLOv8Detector, build_univ_yolov8_detector, decode_predictions
+from scripts.eval_univ_yolov8_detector_seaships24790 import evaluate as evaluate_yolov8
+from scripts.models.univ_yolov8_detector import UNIVYOLOv8Detector, build_univ_yolov8_detector
 
 
 def str2bool(value: str | bool) -> bool:
@@ -45,6 +45,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--smoke-batches", type=int, default=0)
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--eval-every", type=int, default=1)
+    parser.add_argument("--label-offset", type=int, default=0, choices=[0, 1], help="Label offset for YOLO txt class ids. Use 0 for YOLO-style heads (classes 0-5), 1 only for Faster R-CNN (classes 1-6).")
     return parser.parse_args()
 
 
@@ -69,6 +70,7 @@ def yolov8_loss(preds: list[torch.Tensor], targets, nc: int = 6) -> dict[str, to
     """
     device = preds[0].device
     loss_box = torch.tensor(0.0, device=device)
+    loss_obj = torch.tensor(0.0, device=device)
     loss_cls = torch.tensor(0.0, device=device)
 
     for pred, stride in zip(preds, UNIVYOLOv8Detector.strides):
@@ -93,30 +95,12 @@ def yolov8_loss(preds: list[torch.Tensor], targets, nc: int = 6) -> dict[str, to
                 box_target[batch_index, :, gy, gx] = torch.stack(
                     ((anchor_x - box[0]) / stride, (anchor_y - box[1]) / stride, (box[2] - anchor_x) / stride, (box[3] - anchor_y) / stride)
                 ).clamp(min=0)
-        loss_obj = locals().get("loss_obj", torch.tensor(0.0, device=device)) + F.binary_cross_entropy_with_logits(pred[:, 4:5], obj_target)
+        loss_obj = loss_obj + F.binary_cross_entropy_with_logits(pred[:, 4:5], obj_target)
         loss_cls = loss_cls + F.binary_cross_entropy_with_logits(pred[:, 5 : 5 + nc], cls_target)
         if pos.any():
             box_mask = pos.expand_as(pred[:, :4])
             loss_box = loss_box + F.smooth_l1_loss(F.softplus(pred[:, :4])[box_mask], box_target[box_mask])
     return {"loss_box": loss_box, "loss_obj": loss_obj, "loss_cls": loss_cls, "loss_total": loss_box * 5.0 + loss_obj + loss_cls}
-
-
-class EvalWrapper(torch.nn.Module):
-    def __init__(self, model: UNIVYOLOv8Detector, imgsz: int) -> None:
-        super().__init__()
-        self.model = model
-        self.imgsz = imgsz
-
-    def eval(self):
-        self.model.eval()
-        return self
-
-    def forward(self, images):
-        x = torch.stack(images) if isinstance(images, (list, tuple)) else images
-        outs = decode_predictions(self.model(x), self.imgsz, nc=self.model.nc, conf_thres=0.001, iou_thres=0.6)
-        for out in outs:
-            out["labels"] = out["labels"] + 1
-        return outs
 
 
 def append_csv(path: Path, row: dict[str, object]) -> None:
@@ -143,8 +127,9 @@ def main() -> int:
     save_dir.mkdir(parents=True, exist_ok=True)
     log_path = save_dir / "train_log.csv"
 
-    train_ds = SeaShipsYoloDetectionDataset(args.data, "train", args.imgsz, label_offset=0)
-    val_ds = SeaShipsYoloDetectionDataset(args.data, "val", args.imgsz, label_offset=1)
+    train_ds = SeaShipsYoloDetectionDataset(args.data, "train", args.imgsz, label_offset=args.label_offset)
+    val_ds = SeaShipsYoloDetectionDataset(args.data, "val", args.imgsz, label_offset=args.label_offset)
+    print(f"YOLOv8-style detector label_offset={args.label_offset}; expected labels are {args.label_offset}-{args.label_offset + 5}.", flush=True)
     train_loader = DataLoader(train_ds, batch_size=args.batch, shuffle=True, num_workers=args.num_workers, collate_fn=collate_fn, pin_memory=device.type == "cuda")
     val_loader = DataLoader(val_ds, batch_size=args.batch, shuffle=False, num_workers=args.num_workers, collate_fn=collate_fn)
 
@@ -171,6 +156,11 @@ def main() -> int:
         totals: defaultdict[str, float] = defaultdict(float)
         steps = 0
         for batch_index, (images, targets) in enumerate(train_loader, start=1):
+            if epoch == start_epoch and batch_index == 1:
+                first_boxes = targets[0]["boxes"]
+                first_labels = targets[0]["labels"]
+                label_summary = "empty" if first_labels.numel() == 0 else f"min={int(first_labels.min())} max={int(first_labels.max())}"
+                print(f"train first batch debug: boxes.shape={tuple(first_boxes.shape)} labels {label_summary} boxes sample={first_boxes[:3].tolist()}", flush=True)
             x = torch.stack([image.to(device) for image in images])
             optimizer.zero_grad(set_to_none=True)
             with torch.cuda.amp.autocast(enabled=args.amp and device.type == "cuda"):
@@ -191,7 +181,7 @@ def main() -> int:
         should_eval = args.eval_every > 0 and (epoch + 1) % args.eval_every == 0
         metrics = None
         if should_eval:
-            metrics = evaluate_torchvision(EvalWrapper(model, args.imgsz), val_loader, device, 6)
+            metrics, _ = evaluate_yolov8(model, val_loader, device, args.imgsz, conf=0.001, iou=0.6, nc=model.nc)
 
         row = {
             "epoch": epoch + 1,

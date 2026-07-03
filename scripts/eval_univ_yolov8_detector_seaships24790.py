@@ -22,11 +22,22 @@ def parse_args():
     p.add_argument('--project', default='runs/eval/univ_yolov8_seaships24790'); p.add_argument('--name', default='eval')
     p.add_argument('--num-workers', type=int, default=0); p.add_argument('--conf-thres', type=float, default=0.001); p.add_argument('--iou-thres', type=float, default=0.5)
     p.add_argument('--univ-weights', default=None)
+    p.add_argument('--label-offset', type=int, default=0, choices=[0, 1], help='Label offset for YOLO txt class ids. Keep 0 for YOLOv8-style eval so predictions and GT both use classes 0-5.')
     return p.parse_args()
 
 def select_device(d):
     if d=='cpu' or not torch.cuda.is_available(): return torch.device('cpu')
     return torch.device(d if str(d).startswith('cuda') else f'cuda:{d}')
+
+def _unique(values):
+    return [] if values.numel() == 0 else sorted({int(v) for v in values.tolist()})
+
+def _range_warning(name, boxes, imgsz):
+    if boxes.numel() == 0:
+        return
+    bad = bool((boxes[:, [0, 2]] < 0).any() or (boxes[:, [1, 3]] < 0).any() or (boxes[:, [0, 2]] > imgsz).any() or (boxes[:, [1, 3]] > imgsz).any())
+    if bad:
+        print(f'eval warning: {name} coordinates outside image range [0, {imgsz}] sample={boxes[:3].tolist()}', flush=True)
 
 def evaluate(model, loader, device, imgsz, conf, iou, nc=6):
     model.eval(); thresholds=[0.5+0.05*i for i in range(10)]
@@ -36,6 +47,9 @@ def evaluate(model, loader, device, imgsz, conf, iou, nc=6):
             x=torch.stack([im.to(device) for im in images]); outs=decode_predictions(model(x), imgsz, nc, conf, iou)
             for out,t in zip(outs,targets):
                 pb,pl,ps=out['boxes'].cpu(),out['labels'].cpu(),out['scores'].cpu(); gb,gl=t['boxes'].cpu(),t['labels'].cpu(); gt_total+=len(gb)
+                if not predictions:
+                    print(f'eval first sample debug: pred_count={len(pb)} gt_count={len(gb)} pred labels unique={_unique(pl)} gt labels unique={_unique(gl)} pred boxes sample={pb[:3].tolist()} gt boxes sample={gb[:3].tolist()}', flush=True)
+                _range_warning('pred boxes', pb, imgsz); _range_warning('gt boxes', gb, imgsz)
                 predictions.append({'image_id': int(t['image_id'][0]), 'boxes': pb.tolist(), 'labels': pl.tolist(), 'scores': ps.tolist()})
                 for c in range(nc):
                     pidx=torch.where(pl==c)[0]; gidx=torch.where(gl==c)[0]; pboxes=pb[pidx]; pscores=ps[pidx]; gboxes=gb[gidx]
@@ -56,7 +70,7 @@ def evaluate(model, loader, device, imgsz, conf, iou, nc=6):
 
 def main():
     a=parse_args(); device=select_device(a.device); save_dir=Path(a.project)/a.name; save_dir.mkdir(parents=True, exist_ok=True)
-    ds=SeaShipsYoloDetectionDataset(a.data,a.split,a.imgsz,label_offset=0); loader=DataLoader(ds,batch_size=a.batch,shuffle=False,num_workers=a.num_workers,collate_fn=collate_fn)
+    ds=SeaShipsYoloDetectionDataset(a.data,a.split,a.imgsz,label_offset=a.label_offset); print(f'YOLOv8-style eval label_offset={a.label_offset}; predictions and GT are matched on class ids {a.label_offset}-{a.label_offset + 5}.', flush=True); loader=DataLoader(ds,batch_size=a.batch,shuffle=False,num_workers=a.num_workers,collate_fn=collate_fn)
     ckpt=torch.load(a.weights,map_location='cpu',weights_only=False); model=build_univ_yolov8_detector(nc=6,univ_weights=a.univ_weights).to(device); model.load_state_dict(ckpt.get('model',ckpt),strict=False)
     metrics,preds=evaluate(model,loader,device,a.imgsz,a.conf_thres,a.iou_thres)
     (save_dir/'predictions.json').write_text(json.dumps(preds,indent=2),encoding='utf-8')
