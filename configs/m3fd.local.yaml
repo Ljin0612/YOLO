@@ -1,0 +1,19 @@
+# M3FD RGBT detection local config.
+# No official classes.txt was found by the preparation scripts in the baseline
+# workflow; class order follows the requested M3FD_Detection convention.
+path: /home/jinlei/database/M3FD
+vi: vi
+ir: ir
+labels: labels
+meta: meta
+train: meta/train.txt
+val: meta/val.txt
+test: meta/test.txt
+nc: 6
+names:
+  0: people
+  1: car
+  2: bus
+  3: motorcycle
+  4: lamp
+  5: truck
