@@ -1,0 +1,16 @@
+path: /home/jinlei/database/M3FD_Detection
+vi: vi
+ir: ir
+labels: labels
+meta: meta
+train: meta/smoke_train.txt
+val: meta/smoke_val.txt
+test: meta/smoke_test.txt
+nc: 6
+names:
+  0: people
+  1: car
+  2: bus
+  3: motorcycle
+  4: lamp
+  5: truck
