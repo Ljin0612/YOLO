@@ -39,7 +39,7 @@ class M3FDUNIVRGBTYOLOv8StyleDetector(nn.Module):
         fusion: str = "feature",
         univ_weights: str | None = None,
         shared_encoder: bool = True,
-        freeze_backbone: bool = True,
+        freeze_backbone: bool | None = None,
         unfreeze_last_blocks: int = 0,
         head_channels: int = 128,
     ) -> None:
@@ -54,11 +54,15 @@ class M3FDUNIVRGBTYOLOv8StyleDetector(nn.Module):
         self.shared_encoder = bool(shared_encoder)
         self.univ_weights = univ_weights
         self.univ_weights_loaded = False
+        self.univ_weights_exists = False
+        self.freeze_backbone = False
 
         self.encoder = build_univ_encoder()
         self.ir_encoder = None if self.shared_encoder else build_univ_encoder()
         self._load_weights(univ_weights)
-        self._configure_trainable_backbone(freeze_backbone, unfreeze_last_blocks)
+        freeze_backbone_final = self.univ_weights_loaded if freeze_backbone is None else bool(freeze_backbone)
+        self.freeze_backbone = freeze_backbone_final
+        self._configure_trainable_backbone(freeze_backbone_final, unfreeze_last_blocks)
 
         self.adapters = nn.ModuleList(ConvBnSilu(768, head_channels) for _ in self.strides)
         self.heads = nn.ModuleList(YOLOv8StyleHead(head_channels, self.nc) for _ in self.strides)
@@ -66,15 +70,19 @@ class M3FDUNIVRGBTYOLOv8StyleDetector(nn.Module):
     def _load_weights(self, weights: str | None) -> None:
         if not weights:
             LOGGER.warning("UNIV weights are not provided; encoder is randomly initialized.")
+            self.univ_weights_exists = False
             self.univ_weights_loaded = False
             return
-        if not Path(weights).expanduser().exists():
+        weights_path = Path(weights).expanduser()
+        if not weights_path.exists():
             LOGGER.warning("UNIV weights not found at %s; encoder is randomly initialized.", weights)
+            self.univ_weights_exists = False
             self.univ_weights_loaded = False
             return
-        load_univ_weights(self.encoder, str(Path(weights).expanduser()))
+        self.univ_weights_exists = True
+        load_univ_weights(self.encoder, str(weights_path))
         if self.ir_encoder is not None:
-            load_univ_weights(self.ir_encoder, str(Path(weights).expanduser()))
+            load_univ_weights(self.ir_encoder, str(weights_path))
         self.univ_weights_loaded = True
 
     def _configure_trainable_backbone(self, freeze_backbone: bool, unfreeze_last_blocks: int) -> None:
