@@ -1,7 +1,4 @@
-# M3FD RGBT detection local config.
-# No official classes.txt was found by the preparation scripts in the baseline
-# workflow; class order follows the requested M3FD_Detection convention.
-path: /home/jinlei/database/M3FD
+path: /home/jinlei/database/M3FD_Detection
 vi: vi
 ir: ir
 labels: labels

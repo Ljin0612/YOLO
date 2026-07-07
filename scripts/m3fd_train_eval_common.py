@@ -10,6 +10,12 @@ from scripts.models.m3fd_yolov8style_detector import M3FDYOLOv8StyleDetector, de
 
 def select_device(d): return torch.device('cpu') if d=='cpu' or not torch.cuda.is_available() else torch.device(d if str(d).startswith('cuda') else f'cuda:{d}')
 def set_seed(seed): random.seed(seed); torch.manual_seed(seed); torch.cuda.manual_seed_all(seed)
+
+def move_images_to_device(images, device):
+    first = images[0]
+    if isinstance(first, dict):
+        return {key: torch.stack([sample[key].to(device) for sample in images]) for key in first}
+    return torch.stack([im.to(device) for im in images])
 def append_csv(path:Path,row:dict):
     old=[]; fields=[]
     if path.exists():
@@ -31,7 +37,7 @@ def evaluate(model,loader,device,imgsz,conf=0.001,iou=0.6,nc=6,decoder=decode_pr
     model.eval(); thresholds=[.5+.05*i for i in range(10)]; buckets={t:{c:{'scores':[],'matches':[],'gt':0} for c in range(nc)} for t in thresholds}; tp=fp=gt=0
     with torch.no_grad():
         for images,targets in loader:
-            x=torch.stack([im.to(device) for im in images]); outs=decoder(model(x),imgsz,nc,conf,iou)
+            x=move_images_to_device(images,device); outs=decoder(model(x),imgsz,nc,conf,iou)
             for out,t in zip(outs,targets):
                 pb,pl,ps=out['boxes'].cpu(),out['labels'].cpu(),out['scores'].cpu(); gb,gl=t['boxes'].cpu(),t['labels'].cpu(); gt+=len(gb)
                 for c in range(nc):
